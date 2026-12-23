@@ -38,6 +38,10 @@ const SHADERS_SOURCE_FILE: &str = include_str!(concat!(env!("OUT_DIR"), "/stitch
 // https://developer.apple.com/documentation/metal/mtldevice/1433355-supportstexturesamplecount
 const PATH_SAMPLE_COUNT: u32 = 4;
 
+// Agex: how many frames in a row without paths before their textures go. Long
+// enough that a blinking or pulsing path doesn't make them again and again.
+const PATHLESS_FRAMES: u32 = 240;
+
 pub type Context = Arc<Mutex<InstanceBufferPool>>;
 pub type Renderer = MetalRenderer;
 
@@ -117,6 +121,10 @@ pub(crate) struct MetalRenderer {
     path_intermediate_texture: Option<metal::Texture>,
     path_intermediate_msaa_texture: Option<metal::Texture>,
     path_sample_count: u32,
+    /// Agex: frames drawn since one had paths in it.
+    frames_without_paths: u32,
+    /// Agex: whether this GPU can keep a render target in tile memory only.
+    memoryless: bool,
 }
 
 #[repr(C)]
@@ -138,6 +146,8 @@ impl MetalRenderer {
             log::error!("unable to access a compatible graphics device");
             std::process::exit(1);
         };
+
+        let memoryless = device.supports_family(metal::MTLGPUFamily::Apple1);
 
         let layer = metal::MetalLayer::new();
         layer.set_device(&device);
@@ -274,6 +284,8 @@ impl MetalRenderer {
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
             path_sample_count: PATH_SAMPLE_COUNT,
+            frames_without_paths: 0,
+            memoryless,
         }
     }
 
@@ -306,40 +318,57 @@ impl MetalRenderer {
                 setDrawableSize: size
             ];
         }
-        let device_pixels_size = Size {
-            width: DevicePixels(size.width as i32),
-            height: DevicePixels(size.height as i32),
-        };
-        self.update_path_intermediate_textures(device_pixels_size);
+        // Agex: made again at the new size once there are paths to draw.
+        self.drop_path_textures();
     }
 
-    fn update_path_intermediate_textures(&mut self, size: Size<DevicePixels>) {
-        // We are uncertain when this happens, but sometimes size can be 0 here. Most likely before
-        // the layout pass on window creation. Zero-sized texture creation causes SIGABRT.
+    /// Agex: make the textures paths are drawn to, at the window's size, the
+    /// first time a frame has any. gpui makes them for every window up front,
+    /// which on a 5K display is 295 MB, most of it the multisampled one.
+    fn ensure_path_textures(&mut self, size: Size<DevicePixels>) {
+        // Zero-sized texture creation causes SIGABRT.
         // https://github.com/zed-industries/zed/issues/36229
         if size.width.0 <= 0 || size.height.0 <= 0 {
-            self.path_intermediate_texture = None;
-            self.path_intermediate_msaa_texture = None;
+            self.drop_path_textures();
+            return;
+        }
+        let (width, height) = (size.width.0 as u64, size.height.0 as u64);
+        let fits = (self.path_intermediate_texture.as_ref())
+            .is_some_and(|texture| texture.width() == width && texture.height() == height);
+        if fits {
             return;
         }
 
         let texture_descriptor = metal::TextureDescriptor::new();
-        texture_descriptor.set_width(size.width.0 as u64);
-        texture_descriptor.set_height(size.height.0 as u64);
+        texture_descriptor.set_width(width);
+        texture_descriptor.set_height(height);
         texture_descriptor.set_pixel_format(metal::MTLPixelFormat::BGRA8Unorm);
         texture_descriptor
             .set_usage(metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead);
+        texture_descriptor.set_storage_mode(metal::MTLStorageMode::Private);
         self.path_intermediate_texture = Some(self.device.new_texture(&texture_descriptor));
 
         if self.path_sample_count > 1 {
-            let mut msaa_descriptor = texture_descriptor;
+            let msaa_descriptor = texture_descriptor;
             msaa_descriptor.set_texture_type(metal::MTLTextureType::D2Multisample);
-            msaa_descriptor.set_storage_mode(metal::MTLStorageMode::Private);
+            msaa_descriptor.set_usage(metal::MTLTextureUsage::RenderTarget);
+            // Cleared, drawn to and resolved in one pass: nothing ever reads
+            // it back, so on Apple's GPUs it needs no memory of its own.
+            msaa_descriptor.set_storage_mode(if self.memoryless {
+                metal::MTLStorageMode::Memoryless
+            } else {
+                metal::MTLStorageMode::Private
+            });
             msaa_descriptor.set_sample_count(self.path_sample_count as _);
             self.path_intermediate_msaa_texture = Some(self.device.new_texture(&msaa_descriptor));
         } else {
             self.path_intermediate_msaa_texture = None;
         }
+    }
+
+    fn drop_path_textures(&mut self) {
+        self.path_intermediate_texture = None;
+        self.path_intermediate_msaa_texture = None;
     }
 
     pub fn update_transparency(&self, _transparent: bool) {
@@ -351,6 +380,14 @@ impl MetalRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        if scene.paths.is_empty() {
+            self.frames_without_paths = self.frames_without_paths.saturating_add(1);
+            if self.frames_without_paths == PATHLESS_FRAMES {
+                self.drop_path_textures();
+            }
+        } else {
+            self.frames_without_paths = 0;
+        }
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
         let viewport_size: Size<DevicePixels> = size(
@@ -457,6 +494,7 @@ impl MetalRenderer {
                 PrimitiveBatch::Paths(paths) => {
                     command_encoder.end_encoding();
 
+                    self.ensure_path_textures(viewport_size);
                     let did_draw = self.draw_paths_to_intermediate(
                         paths,
                         instance_buffer,
