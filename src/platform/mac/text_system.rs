@@ -469,7 +469,7 @@ impl MacTextSystemState {
                 let font = &self.fonts[run.font_id.0];
 
                 let font_metrics = font.metrics();
-                let font_scale = font_size.0 / font_metrics.units_per_em as f32;
+                let font_scale = run.font_size.0 / font_metrics.units_per_em as f32;
                 max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
                 max_descent = max_descent.max(-font_metrics.descent * font_scale);
 
@@ -477,7 +477,9 @@ impl MacTextSystemState {
                     string.set_attribute(
                         cf_range,
                         kCTFontAttributeName,
-                        &font.native_font().clone_with_font_size(font_size.into()),
+                        &font
+                            .native_font()
+                            .clone_with_font_size(run.font_size.into()),
                     );
                 }
             }
@@ -495,13 +497,15 @@ impl MacTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
+            let run_size = px(font.pt_size() as f32);
             let font_id = self.id_for_native_font(font);
 
             let mut glyphs = match runs.last_mut() {
-                Some(run) if run.font_id == font_id => &mut run.glyphs,
+                Some(run) if run.font_id == font_id && run.font_size == run_size => &mut run.glyphs,
                 _ => {
                     runs.push(ShapedRun {
                         font_id,
+                        font_size: run_size,
                         glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
                     });
                     &mut runs.last_mut().unwrap().glyphs
@@ -709,17 +713,53 @@ mod lenient_font_attributes {
 
 #[cfg(test)]
 mod tests {
-    use crate::{FontRun, GlyphId, MacTextSystem, PlatformTextSystem, font, px};
+    use crate::{FontId, FontRun, GlyphId, MacTextSystem, PlatformTextSystem, font, px};
+
+    fn run(font_id: FontId, len: usize) -> FontRun {
+        FontRun {
+            len,
+            font_id,
+            font_size: px(16.),
+        }
+    }
+
+    #[test]
+    fn test_layout_line_run_sizes() {
+        let fonts = MacTextSystem::new();
+        let font_id = fonts.font_id(&font("Menlo")).unwrap();
+        let half = FontRun {
+            font_size: px(8.),
+            ..run(font_id, 2)
+        };
+        let whole = fonts.layout_line("abcd", px(16.), &[run(font_id, 4)]);
+        let mixed = fonts.layout_line("abcd", px(16.), &[run(font_id, 2), half]);
+
+        // The ZWNJ between runs of one font can leave an empty run behind.
+        let drawn = mixed.runs.iter().filter(|run| !run.glyphs.is_empty());
+        let sizes: Vec<_> = drawn.map(|run| run.font_size).collect();
+        assert_eq!(sizes, [px(16.), px(8.)]);
+        assert!((mixed.width - whole.width * 0.75).abs() < px(0.01));
+        assert_eq!(mixed.ascent, whole.ascent);
+    }
+
+    #[test]
+    fn test_layout_line_fallbacks_keep_the_size() {
+        let fonts = MacTextSystem::new();
+        let font_id = fonts.font_id(&font(".SystemUIFont")).unwrap();
+        let line = "a 🙂 字 ع क";
+        let layout = fonts.layout_line(line, px(16.), &[run(font_id, line.len())]);
+        assert!(layout.runs.len() > 1);
+        for run in &layout.runs {
+            assert_eq!(run.font_size, px(16.));
+        }
+    }
 
     #[test]
     fn test_layout_line_bom_char() {
         let fonts = MacTextSystem::new();
         let font_id = fonts.font_id(&font("Helvetica")).unwrap();
         let line = "\u{feff}";
-        let mut style = FontRun {
-            font_id,
-            len: line.len(),
-        };
+        let mut style = run(font_id, line.len());
 
         let layout = fonts.layout_line(line, px(16.), &[style]);
         assert_eq!(layout.len, line.len());
@@ -736,16 +776,7 @@ mod tests {
         assert_eq!(layout.runs[0].glyphs[1].id, GlyphId(69u32)); // b
 
         let line = "\u{feff}ab";
-        let font_runs = &[
-            FontRun {
-                len: "\u{feff}".len(),
-                font_id,
-            },
-            FontRun {
-                len: "ab".len(),
-                font_id,
-            },
-        ];
+        let font_runs = &[run(font_id, "\u{feff}".len()), run(font_id, "ab".len())];
         let layout = fonts.layout_line(line, px(16.), font_runs);
         assert_eq!(layout.len, line.len());
         assert_eq!(layout.runs.len(), 1);
@@ -762,8 +793,8 @@ mod tests {
 
         let text = "hello world";
         let font_runs = &[
-            FontRun { font_id, len: 5 }, // "hello"
-            FontRun { font_id, len: 6 }, // " world"
+            run(font_id, 5), // "hello"
+            run(font_id, 6), // " world"
         ];
 
         let layout = fonts.layout_line(text, px(16.), font_runs);
@@ -783,12 +814,9 @@ mod tests {
         // Test with different font runs - should not insert ZWNJ
         let font_id2 = fonts.font_id(&font("Times")).unwrap_or(font_id);
         let font_runs_different = &[
-            FontRun { font_id, len: 5 }, // "hello"
+            run(font_id, 5), // "hello"
             // " world"
-            FontRun {
-                font_id: font_id2,
-                len: 6,
-            },
+            run(font_id2, 6),
         ];
 
         let layout2 = fonts.layout_line(text, px(16.), font_runs_different);
@@ -812,15 +840,15 @@ mod tests {
         let font_id = fonts.font_id(&font("Helvetica")).unwrap();
 
         let text = "hello";
-        let font_runs = &[FontRun { font_id, len: 5 }];
+        let font_runs = &[run(font_id, 5)];
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, text.len());
 
         let text = "abc";
         let font_runs = &[
-            FontRun { font_id, len: 1 }, // "a"
-            FontRun { font_id, len: 1 }, // "b"
-            FontRun { font_id, len: 1 }, // "c"
+            run(font_id, 1), // "a"
+            run(font_id, 1), // "b"
+            run(font_id, 1), // "c"
         ];
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, text.len());

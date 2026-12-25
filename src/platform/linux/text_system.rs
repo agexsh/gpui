@@ -383,6 +383,7 @@ impl CosmicTextSystemState {
                 offs..(offs + run.len),
                 &Attrs::new()
                     .metadata(run.font_id.0)
+                    .metrics(cosmic_text::Metrics::relative(run.font_size.0, 1.))
                     .family(Family::Name(&font.families.first().unwrap().0))
                     .stretch(font.stretch)
                     .style(font.style)
@@ -435,12 +436,15 @@ impl CosmicTextSystemState {
 
             if let Some(last_run) = runs
                 .last_mut()
-                .filter(|last_run| last_run.font_id == font_id)
+                .filter(|last_run| {
+                    last_run.font_id == font_id && last_run.font_size.0 == glyph.font_size
+                })
             {
                 last_run.glyphs.push(shaped_glyph);
             } else {
                 runs.push(ShapedRun {
                     font_id,
+                    font_size: glyph.font_size.into(),
                     glyphs: vec![shaped_glyph],
                 });
             }

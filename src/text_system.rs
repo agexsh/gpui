@@ -455,8 +455,10 @@ impl WindowTextSystem {
                 };
 
                 let font_id = self.resolve_font(&run.font);
+                let run_size = font_size * run.font.size_adjust.0;
                 if let Some(font_run) = font_runs.last_mut()
                     && font_id == font_run.font_id
+                    && run_size == font_run.font_size
                     && !decoration_changed
                 {
                     font_run.len += run_len_within_line;
@@ -464,6 +466,7 @@ impl WindowTextSystem {
                     font_runs.push(FontRun {
                         len: run_len_within_line,
                         font_id,
+                        font_size: run_size,
                     });
                 }
 
@@ -558,8 +561,10 @@ impl WindowTextSystem {
                 true
             };
 
+            let run_size = font_size * run.font.size_adjust.0;
             if let Some(font_run) = font_runs.last_mut()
                 && Some(font_run.font_id) == last_font
+                && run_size == font_run.font_size
                 && !decoration_changed
             {
                 font_run.len += run.len;
@@ -569,6 +574,7 @@ impl WindowTextSystem {
                 font_runs.push(FontRun {
                     len: run.len,
                     font_id,
+                    font_size: run_size,
                 });
             }
         }
@@ -801,7 +807,29 @@ pub struct Font {
 
     /// The font style.
     pub style: FontStyle,
+
+    /// Agex: how big the font is drawn in a [`TextRun`], next to the text's own size.
+    pub size_adjust: FontSizeAdjust,
 }
+
+/// Agex: a font's size as a share of the size of the text it's in, like CSS's `size-adjust`.
+/// Runs of one line can differ in it; they share a baseline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontSizeAdjust(pub f32);
+
+impl Default for FontSizeAdjust {
+    fn default() -> Self {
+        Self(1.)
+    }
+}
+
+impl Hash for FontSizeAdjust {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u32(self.0.to_bits());
+    }
+}
+
+impl Eq for FontSizeAdjust {}
 
 /// Get a [`Font`] for a given name.
 pub fn font(family: impl Into<SharedString>) -> Font {
@@ -810,6 +838,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
         features: FontFeatures::default(),
         weight: FontWeight::default(),
         style: FontStyle::default(),
+        size_adjust: FontSizeAdjust::default(),
         fallbacks: None,
     }
 }

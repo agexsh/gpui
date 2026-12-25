@@ -218,6 +218,7 @@ impl LineWrapper {
                 &[FontRun {
                     len: buffer.len(),
                     font_id: self.font_id,
+                    font_size: self.font_size,
                 }],
             )
             .width
@@ -339,6 +340,7 @@ mod tests {
                     fallbacks: None,
                     weight: FontWeight::default(),
                     style: FontStyle::Normal,
+                    size_adjust: Default::default(),
                 },
                 color: Hsla::default(),
                 background_color: None,

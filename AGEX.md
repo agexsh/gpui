@@ -14,13 +14,19 @@ Every change is marked `Agex:` in the source.
   frame first has paths in it, and dropped after 240 frames without any. gpui
   makes them for every window up front. On Apple's GPUs the multisampled one
   is also memoryless, since nothing reads it back after the pass.
+- `Font::size_adjust` (`src/text_system.rs`): a run of text can be smaller or
+  bigger than the text it's in, on the same baseline. gpui draws a whole line
+  at one size, which makes `inline code` look bigger than the prose around it.
+  The size goes with each run through `FontRun` and `ShapedRun`
+  (`src/text_system/`) and every platform's `layout_line`.
 - `Cargo.toml`: no examples or tests, and lints off.
 
 ## Moving to a newer gpui
 
 Check whether it still makes those textures up front
-(`update_path_intermediate_textures`). If it doesn't, Agex can drop its
-`[patch.crates-io]` entry. If it does, commit the new source here, make the
+(`update_path_intermediate_textures`), and whether runs of one line can have
+their own sizes. If neither change is needed, Agex can drop its
+`[patch.crates-io]` entry. If one is, commit the new source here, make the
 changes again, and move the `rev` in Agex's `Cargo.toml`.
 
 To try a change before pushing it, point that entry at a local copy:

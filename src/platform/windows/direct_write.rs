@@ -578,7 +578,7 @@ impl DirectWriteState {
                         font_info.font_face.GetWeight(),
                         font_info.font_face.GetStyle(),
                         DWRITE_FONT_STRETCH_NORMAL,
-                        font_size.0,
+                        first_run.font_size.0,
                         &HSTRING::from(&self.components.locale),
                     )?
                     .cast()?;
@@ -636,7 +636,7 @@ impl DirectWriteState {
                 text_layout.SetFontCollection(collection, text_range)?;
                 text_layout
                     .SetFontFamilyName(&HSTRING::from(&font_info.font_family), text_range)?;
-                text_layout.SetFontSize(font_size.0, text_range)?;
+                text_layout.SetFontSize(run.font_size.0, text_range)?;
                 text_layout.SetFontStyle(font_info.font_face.GetStyle(), text_range)?;
                 text_layout.SetFontWeight(font_info.font_face.GetWeight(), text_range)?;
                 text_layout.SetTypography(&font_info.features, text_range)?;
@@ -1520,7 +1520,11 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             }
             glyph_idx += cluster_glyph_count;
         }
-        context.runs.push(ShapedRun { font_id, glyphs });
+        context.runs.push(ShapedRun {
+            font_id,
+            font_size: px(glyphrun.fontEmSize),
+            glyphs,
+        });
         Ok(())
     }
 
@@ -1685,6 +1689,7 @@ fn get_font_identifier_and_font_struct(
         weight: weight.into(),
         style: style.into(),
         fallbacks: None,
+        size_adjust: Default::default(),
     };
     let is_emoji = unsafe { font_face.IsColorFont().as_bool() };
     Some((identifier, font_struct, is_emoji))

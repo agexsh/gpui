@@ -628,6 +628,8 @@ pub trait Styled: Sized {
             fallbacks,
             weight,
             style,
+            // Agex: for runs only; an element sets its text's size itself.
+            size_adjust: _,
         } = font;
 
         let text_style = self.text_style().get_or_insert_with(Default::default);
